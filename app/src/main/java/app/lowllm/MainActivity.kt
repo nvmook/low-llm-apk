@@ -18,6 +18,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
+import android.widget.FrameLayout
 
 private val BG = Color.rgb(39, 41, 52)
 private val FG = Color.rgb(244, 224, 235)
@@ -87,7 +88,10 @@ class MainActivity : Activity() {
             isFillViewport = false
             overScrollMode = ScrollView.OVER_SCROLL_NEVER
             setPadding(dp(1), dp(14), dp(1), dp(10))
-            addView(log, ScrollView.LayoutParams(-1, -2))
+            addView(log, FrameLayout.LayoutParams(
+              FrameLayout.LayoutParams.MATCH_PARENT,
+              FrameLayout.LayoutParams.WRAP_CONTENT
+               ))
         }
         shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
