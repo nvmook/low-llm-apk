@@ -180,18 +180,20 @@ class MainActivity : Activity() {
         say("> $q\n", SOFT)
         say("✻ ", PINK)
         val thinkingSeconds = (2 + q.length / 14 + Random.nextInt(0, 7)).coerceIn(2, 50)
-        job("✻ Thinking…") {
-            val startedAt = SystemClock.elapsedRealtime()
-            m.generate(q, 0.7f, { stop }) { piece ->
-                for (character in piece) {
-                    if (stop) break
-                    ui { say(character.toString()) }
-                    Thread.sleep(12L)
+        job("✻ Thinking.. (0s)") {
+            val thinkingEnd = SystemClock.elapsedRealtime() + thinkingSeconds * 1000L
+            while (!stop && SystemClock.elapsedRealtime() < thinkingEnd) {
+                Thread.sleep(50L)
+            }
+            if (!stop) {
+                m.generate(q, 0.7f, { stop }) { piece ->
+                    for (character in piece) {
+                        if (stop) break
+                        ui { say(character.toString()) }
+                        Thread.sleep(12L)
+                    }
                 }
             }
-            // Keep the small thinking indicator visible for a short minimum time.
-            val minimumEnd = startedAt + thinkingSeconds * 1000L
-            while (!stop && SystemClock.elapsedRealtime() < minimumEnd) Thread.sleep(100L)
             ui { say("\n\n") }
         }
         startThinkingTimer(thinkingSeconds)
@@ -199,16 +201,19 @@ class MainActivity : Activity() {
 
     private fun startThinkingTimer(seconds: Int) {
         stopThinkingTimer()
-        thinkingSecondsLeft = seconds
+        val startedAt = SystemClock.elapsedRealtime()
         val tick = object : Runnable {
             override fun run() {
-                if (!busy) return
-                status.text = "✻ Thinking… 00:${thinkingSecondsLeft.toString().padStart(2, '0')}"
-                if (thinkingSecondsLeft > 0) {
-                    thinkingSecondsLeft--
-                    timerHandler.postDelayed(this, 1000L)
+                if (!busy || stop) {
+                    thinkingTick = null
+                    return
+                }
+                val elapsed = ((SystemClock.elapsedRealtime() - startedAt) / 1000L).coerceAtMost(seconds.toLong())
+                status.text = "✻ Thinking.. (${elapsed}s)"
+                if (elapsed < seconds) {
+                    timerHandler.postDelayed(this, 250L)
                 } else {
-                    status.text = "✻ Thinking…"
+                    status.text = "✻ Thinking.. (${seconds}s)"
                     thinkingTick = null
                 }
             }
