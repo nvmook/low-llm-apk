@@ -40,6 +40,8 @@ class MainActivity : Activity() {
     private val timerHandler = Handler(Looper.getMainLooper())
     private var thinkingTick: Runnable? = null
     private var thinkingSecondsLeft = 0
+    private lateinit var monoRegular: Typeface
+    private lateinit var monoBold: Typeface
     private val root by lazy { File(filesDir, "models") }
     private var model: Model? = null
     private var name = ""
@@ -48,7 +50,7 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun mono(size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
-        typeface = Typeface.create("monospace", if (bold) Typeface.BOLD else Typeface.NORMAL)
+        typeface = if (bold) monoBold else monoRegular
         textSize = size
         setTextColor(color)
     }
@@ -56,6 +58,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        monoRegular = Typeface.createFromAsset(assets, "fonts/Go-Mono.ttf")
+        monoBold = Typeface.createFromAsset(assets, "fonts/Go-Mono-Bold.ttf")
         window.statusBarColor = BG
         window.navigationBarColor = BG
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -99,7 +103,7 @@ class MainActivity : Activity() {
 
         status = mono(12f, PINK).apply {
             setPadding(dp(2), dp(8), dp(2), dp(8))
-            text = "✻ запускаю…"
+            text = "✻ Starting…"
         }
         shell.addView(status)
 
@@ -114,7 +118,7 @@ class MainActivity : Activity() {
             setPadding(dp(2), 0, dp(9), 0)
         })
         input = EditText(this).apply {
-            typeface = Typeface.MONOSPACE
+            typeface = monoRegular
             textSize = 15f
             setTextColor(FG)
             setHintTextColor(DIM)
@@ -135,17 +139,17 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(2), dp(9), 0, 0)
         }
-        footer.addView(mono(11f, DIM).apply { text = "esc to interrupt" }, LinearLayout.LayoutParams(0, -2, 1f))
+        footer.addView(mono(11f, DIM).apply { text = "Esc to interrupt" }, LinearLayout.LayoutParams(0, -2, 1f))
         footer.addView(mono(11f, PINK).apply { text = "/model  /sync  /help" })
         shell.addView(footer)
 
         setContentView(shell)
         say("low-llm is ready.\n", PINK)
-        say("Маленькая локальная модель. Работает прямо на устройстве.\n\n", DIM)
-        say("  /model  выбрать модель\n", SOFT)
-        say("  /sync   проверить и скачать релизы\n", SOFT)
-        say("  /stop   остановить генерацию\n", SOFT)
-        say("  /clear  очистить терминал\n\n", SOFT)
+        say("A small local model running right on your device.\n\n", DIM)
+        say("  /model  choose a model\n", SOFT)
+        say("  /sync   check for and download releases\n", SOFT)
+        say("  /stop   stop generation\n", SOFT)
+        say("  /clear  clear the terminal\n\n", SOFT)
         updateStatus()
         sync()
     }
@@ -160,8 +164,8 @@ class MainActivity : Activity() {
     private fun ui(f: () -> Unit) = runOnUiThread(f)
     private fun updateStatus(extra: String = "") {
         status.text = extra.ifEmpty {
-            if (name.isEmpty()) "✻ модель не выбрана  ·  /model"
-            else "✻ $name  ·  ${model?.info ?: "подготовка"}"
+            if (name.isEmpty()) "✻ no model selected  ·  /model"
+            else "✻ $name  ·  ${model?.info ?: "preparing"}"
         }
     }
 
@@ -170,22 +174,25 @@ class MainActivity : Activity() {
         if (q.isEmpty()) return
         if (q.startsWith("/")) { input.setText(""); command(q); return }
         val m = model
-        if (m == null) { say("Сначала выбери модель: /model\n", ERR); return }
+        if (m == null) { say("Select a model first: /model\n", ERR); return }
         if (busy) return
         input.setText("")
         say("> $q\n", SOFT)
         say("✻ ", PINK)
         val thinkingSeconds = (2 + q.length / 14 + Random.nextInt(0, 7)).coerceIn(2, 50)
-        job("✻ Думаю…") {
-            val generated = StringBuilder()
-            m.generate(q, 0.7f, { stop }) { piece -> generated.append(piece) }
-            // Hold the generated text until the simulated thinking countdown ends.
-            val minimumEnd = SystemClock.elapsedRealtime() + thinkingSeconds * 1000L
-            while (!stop && SystemClock.elapsedRealtime() < minimumEnd) Thread.sleep(100L)
-            ui {
-                if (generated.isNotEmpty()) say(generated.toString())
-                say("\n\n")
+        job("✻ Thinking…") {
+            val startedAt = SystemClock.elapsedRealtime()
+            m.generate(q, 0.7f, { stop }) { piece ->
+                for (character in piece) {
+                    if (stop) break
+                    ui { say(character.toString()) }
+                    Thread.sleep(12L)
+                }
             }
+            // Keep the small thinking indicator visible for a short minimum time.
+            val minimumEnd = startedAt + thinkingSeconds * 1000L
+            while (!stop && SystemClock.elapsedRealtime() < minimumEnd) Thread.sleep(100L)
+            ui { say("\n\n") }
         }
         startThinkingTimer(thinkingSeconds)
     }
@@ -196,12 +203,12 @@ class MainActivity : Activity() {
         val tick = object : Runnable {
             override fun run() {
                 if (!busy) return
-                status.text = "✻ Думаю… 00:${thinkingSecondsLeft.toString().padStart(2, '0')}"
+                status.text = "✻ Thinking… 00:${thinkingSecondsLeft.toString().padStart(2, '0')}"
                 if (thinkingSecondsLeft > 0) {
                     thinkingSecondsLeft--
                     timerHandler.postDelayed(this, 1000L)
                 } else {
-                    status.text = "✻ Думаю…"
+                    status.text = "✻ Thinking…"
                     thinkingTick = null
                 }
             }
@@ -219,10 +226,10 @@ class MainActivity : Activity() {
         when (c.substringBefore(' ')) {
             "/model" -> pick()
             "/sync" -> sync()
-            "/stop" -> { stop = true; say("✻ остановка запрошена\n", PINK) }
+            "/stop" -> { stop = true; say("✻ Stop requested\n", PINK) }
             "/clear" -> log.text = ""
-            "/help" -> say("/model — выбрать модель\n/sync — скачать релизы\n/stop — прервать ответ\n/clear — очистить экран\n\n", SOFT)
-            else -> say("Неизвестная команда. Напиши /help\n", ERR)
+            "/help" -> say("/model — choose a model\n/sync — download releases\n/stop — interrupt the response\n/clear — clear the terminal\n\n", SOFT)
+            else -> say("Unknown command. Type /help\n", ERR)
         }
     }
 
@@ -230,7 +237,7 @@ class MainActivity : Activity() {
         busy = true; stop = false
         updateStatus(label)
         thread {
-            try { work() } catch (e: Throwable) { ui { say("\nОшибка: ${e.message}\n", ERR) } }
+            try { work() } catch (e: Throwable) { ui { say("\nError: ${e.message}\n", ERR) } }
             ui { stopThinkingTimer(); busy = false; updateStatus() }
         }
     }
@@ -238,29 +245,29 @@ class MainActivity : Activity() {
     private fun installed() = root.listFiles()?.filter { File(it, "ok").exists() }?.sortedByDescending { it.name } ?: emptyList()
 
     private fun pick() {
-        if (busy) { say("Дождись окончания или нажми /stop\n", DIM); return }
+        if (busy) { say("Wait for the current task to finish or use /stop\n", DIM); return }
         val list = installed()
-        if (list.isEmpty()) { say("Моделей пока нет — нажми /sync\n", DIM); return }
+        if (list.isEmpty()) { say("No models found yet — use /sync\n", DIM); return }
         AlertDialog.Builder(this)
-            .setTitle("Выбрать модель")
+            .setTitle("Select a model")
             .setItems(list.map { "low-llm ${it.name.removePrefix("v")}" }.toTypedArray()) { _, i -> open(list[i]) }
             .show()
     }
 
-    private fun open(dir: File) = job("✻ загружаю модель…") {
+    private fun open(dir: File) = job("✻ Loading model…") {
         model = null
         val m = Model(dir)
         ui {
             model = m
             name = "low-llm ${dir.name.removePrefix("v")}"
             getPreferences(0).edit().putString("model", dir.name).apply()
-            say("✻ $name готова\n\n", PINK)
+            say("✻ $name ready\n\n", PINK)
         }
     }
 
     private fun sync() {
         if (busy) return
-        job("✻ проверяю релизы…") {
+        job("✻ Checking releases…") {
             try {
                 val c = URL(API).openConnection() as HttpURLConnection
                 c.connectTimeout = 15000; c.readTimeout = 30000
@@ -275,22 +282,22 @@ class MainActivity : Activity() {
                     val pt = urls.keys.firstOrNull { it.endsWith(".pt") }
                     val bpe = urls["bpe.json"]
                     if (pt == null || bpe == null) {
-                        ui { say("  $tag: нет .pt + bpe.json, пропускаю\n", DIM) }
+                        ui { say("  $tag: missing .pt + bpe.json; skipping\n", DIM) }
                         continue
                     }
                     val dir = File(root, tag).apply { mkdirs() }
                     if (File(dir, "ok").exists()) continue
-                    ui { say("✻ Скачиваю $tag\n", PINK) }
+                    ui { say("✻ Downloading $tag\n", PINK) }
                     download(urls.getValue(pt), File(dir, "model.pt"), tag)
                     download(bpe, File(dir, "bpe.json"), tag)
-                    ui { updateStatus("✻ распаковываю $tag…") }
+                    ui { updateStatus("✻ Extracting $tag…") }
                     Pt.unpack(File(dir, "model.pt"), dir)
                     File(dir, "model.pt").delete()
                     File(dir, "ok").createNewFile()
-                    ui { say("  └ $tag сохранена на устройстве\n", DIM) }
+                    ui { say("  └ $tag saved on this device\n", DIM) }
                 }
             } catch (e: Exception) {
-                ui { say("Не удалось скачать: ${e.message}. Повтори через /sync\n", ERR) }
+                ui { say("Download failed: ${e.message}. Try again with /sync\n", ERR) }
             }
             ui {
                 val list = installed()
@@ -312,17 +319,17 @@ class MainActivity : Activity() {
                 var done = 0L
                 var shown = 0L
                 while (true) {
-                    if (stop) error("остановлено")
+                    if (stop) error("stopped")
                     val n = inp.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
                     done += n
                     if (done - shown > 2_000_000) {
                         shown = done
-                        ui { updateStatus("↓ $tag ${to.name}: ${done / 1_000_000} из ${total / 1_000_000} МБ") }
+                        ui { updateStatus("↓ $tag ${to.name}: ${done / 1_000_000} of ${total / 1_000_000} МБ") }
                     }
                 }
-                check(total < 0 || done == total) { "файл скачан не полностью" }
+                check(total < 0 || done == total) { "download was incomplete" }
             }
         }
         part.renameTo(to)
