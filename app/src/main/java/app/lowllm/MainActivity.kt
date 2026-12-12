@@ -6,6 +6,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableString
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
@@ -18,7 +21,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
-import android.widget.FrameLayout
+import kotlin.random.Random
 
 private val BG = Color.rgb(39, 41, 52)
 private val FG = Color.rgb(244, 224, 235)
@@ -34,7 +37,9 @@ class MainActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var status: TextView
-    private lateinit var statusDot: TextView
+    private val timerHandler = Handler(Looper.getMainLooper())
+    private var thinkingTick: Runnable? = null
+    private var thinkingSecondsLeft = 0
     private val root by lazy { File(filesDir, "models") }
     private var model: Model? = null
     private var name = ""
@@ -61,21 +66,21 @@ class MainActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(10))
         }
 
-        // Claude-Code-inspired terminal title area, recolored entirely in pink.
+        // Compact terminal header.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(2), 0, dp(14))
         }
         val mascot = ImageView(this).apply {
-            setImageResource(R.drawable.mascot_pink)
+            setImageResource(R.drawable.mascot_claude)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         header.addView(mascot, LinearLayout.LayoutParams(dp(58), dp(58)).apply { rightMargin = dp(14) })
         val heading = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        heading.addView(mono(17f, SOFT, true).apply { text = "low-llm  ·  terminal" })
-        heading.addView(mono(13f, PINK).apply { text = "local model runtime  •  pink edition"; setPadding(0, dp(3), 0, 0) })
-        heading.addView(mono(12f, DIM).apply { text = "~/low-llm" ; setPadding(0, dp(2), 0, 0) })
+        heading.addView(mono(17f, FG, true).apply { text = "low-llm" })
+        heading.addView(mono(13f, DIM).apply { text = "local model runtime"; setPadding(0, dp(3), 0, 0) })
+        heading.addView(mono(12f, DIM).apply { text = "~/low-llm"; setPadding(0, dp(2), 0, 0) })
         header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
         shell.addView(header)
 
@@ -88,16 +93,13 @@ class MainActivity : Activity() {
             isFillViewport = false
             overScrollMode = ScrollView.OVER_SCROLL_NEVER
             setPadding(dp(1), dp(14), dp(1), dp(10))
-            addView(log, FrameLayout.LayoutParams(
-              FrameLayout.LayoutParams.MATCH_PARENT,
-              FrameLayout.LayoutParams.WRAP_CONTENT
-               ))
+            addView(log, FrameLayout.LayoutParams(-1, -2))
         }
         shell.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         status = mono(12f, PINK).apply {
             setPadding(dp(2), dp(8), dp(2), dp(8))
-            text = "* запускаю…"
+            text = "✻ запускаю…"
         }
         shell.addView(status)
 
@@ -108,7 +110,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(2), 0, dp(2))
         }
         prompt.addView(mono(19f, PINK, true).apply {
-            text = "›"
+            text = ">"
             setPadding(dp(2), 0, dp(9), 0)
         })
         input = EditText(this).apply {
@@ -116,7 +118,7 @@ class MainActivity : Activity() {
             textSize = 15f
             setTextColor(FG)
             setHintTextColor(DIM)
-            hint = "введите команду или сообщение"
+            hint = ""
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEND
             setPadding(dp(2), dp(12), dp(2), dp(12))
@@ -139,7 +141,7 @@ class MainActivity : Activity() {
 
         setContentView(shell)
         say("low-llm is ready.\n", PINK)
-        say("Маленькая локальная модель. Весь интерфейс — в розовой терминальной теме.\n\n", DIM)
+        say("Маленькая локальная модель. Работает прямо на устройстве.\n\n", DIM)
         say("  /model  выбрать модель\n", SOFT)
         say("  /sync   проверить и скачать релизы\n", SOFT)
         say("  /stop   остановить генерацию\n", SOFT)
@@ -158,8 +160,8 @@ class MainActivity : Activity() {
     private fun ui(f: () -> Unit) = runOnUiThread(f)
     private fun updateStatus(extra: String = "") {
         status.text = extra.ifEmpty {
-            if (name.isEmpty()) "* модель не выбрана  ·  /model"
-            else "* $name  ·  ${model?.info ?: "подготовка"}"
+            if (name.isEmpty()) "✻ модель не выбрана  ·  /model"
+            else "✻ $name  ·  ${model?.info ?: "подготовка"}"
         }
     }
 
@@ -171,19 +173,53 @@ class MainActivity : Activity() {
         if (m == null) { say("Сначала выбери модель: /model\n", ERR); return }
         if (busy) return
         input.setText("")
-        say("› $q\n", SOFT)
-        say("* ", PINK)
-        job("* думаю…  (/stop — прервать)") {
-            m.generate(q, 0.7f, { stop }) { piece -> ui { say(piece) } }
-            ui { say("\n\n") }
+        say("> $q\n", SOFT)
+        say("✻ ", PINK)
+        val thinkingSeconds = (2 + q.length / 14 + Random.nextInt(0, 7)).coerceIn(2, 50)
+        job("✻ Думаю…") {
+            val generated = StringBuilder()
+            m.generate(q, 0.7f, { stop }) { piece -> generated.append(piece) }
+            // Hold the generated text until the simulated thinking countdown ends.
+            val minimumEnd = SystemClock.elapsedRealtime() + thinkingSeconds * 1000L
+            while (!stop && SystemClock.elapsedRealtime() < minimumEnd) Thread.sleep(100L)
+            ui {
+                if (generated.isNotEmpty()) say(generated.toString())
+                say("\n\n")
+            }
         }
+        startThinkingTimer(thinkingSeconds)
+    }
+
+    private fun startThinkingTimer(seconds: Int) {
+        stopThinkingTimer()
+        thinkingSecondsLeft = seconds
+        val tick = object : Runnable {
+            override fun run() {
+                if (!busy) return
+                status.text = "✻ Думаю… 00:${thinkingSecondsLeft.toString().padStart(2, '0')}"
+                if (thinkingSecondsLeft > 0) {
+                    thinkingSecondsLeft--
+                    timerHandler.postDelayed(this, 1000L)
+                } else {
+                    status.text = "✻ Думаю…"
+                    thinkingTick = null
+                }
+            }
+        }
+        thinkingTick = tick
+        tick.run()
+    }
+
+    private fun stopThinkingTimer() {
+        thinkingTick?.let { timerHandler.removeCallbacks(it) }
+        thinkingTick = null
     }
 
     private fun command(c: String) {
         when (c.substringBefore(' ')) {
             "/model" -> pick()
             "/sync" -> sync()
-            "/stop" -> { stop = true; say("* остановка запрошена\n", PINK) }
+            "/stop" -> { stop = true; say("✻ остановка запрошена\n", PINK) }
             "/clear" -> log.text = ""
             "/help" -> say("/model — выбрать модель\n/sync — скачать релизы\n/stop — прервать ответ\n/clear — очистить экран\n\n", SOFT)
             else -> say("Неизвестная команда. Напиши /help\n", ERR)
@@ -195,7 +231,7 @@ class MainActivity : Activity() {
         updateStatus(label)
         thread {
             try { work() } catch (e: Throwable) { ui { say("\nОшибка: ${e.message}\n", ERR) } }
-            ui { busy = false; updateStatus() }
+            ui { stopThinkingTimer(); busy = false; updateStatus() }
         }
     }
 
@@ -211,20 +247,20 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun open(dir: File) = job("* загружаю модель…") {
+    private fun open(dir: File) = job("✻ загружаю модель…") {
         model = null
         val m = Model(dir)
         ui {
             model = m
             name = "low-llm ${dir.name.removePrefix("v")}"
             getPreferences(0).edit().putString("model", dir.name).apply()
-            say("* $name готова\n\n", PINK)
+            say("✻ $name готова\n\n", PINK)
         }
     }
 
     private fun sync() {
         if (busy) return
-        job("* проверяю релизы…") {
+        job("✻ проверяю релизы…") {
             try {
                 val c = URL(API).openConnection() as HttpURLConnection
                 c.connectTimeout = 15000; c.readTimeout = 30000
@@ -244,10 +280,10 @@ class MainActivity : Activity() {
                     }
                     val dir = File(root, tag).apply { mkdirs() }
                     if (File(dir, "ok").exists()) continue
-                    ui { say("* скачиваю $tag\n", PINK) }
+                    ui { say("✻ Скачиваю $tag\n", PINK) }
                     download(urls.getValue(pt), File(dir, "model.pt"), tag)
                     download(bpe, File(dir, "bpe.json"), tag)
-                    ui { updateStatus("* распаковываю $tag…") }
+                    ui { updateStatus("✻ распаковываю $tag…") }
                     Pt.unpack(File(dir, "model.pt"), dir)
                     File(dir, "model.pt").delete()
                     File(dir, "ok").createNewFile()
