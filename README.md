@@ -5,7 +5,7 @@
 **Маленький ИИ в твоём телефоне**
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B-56CCBA?style=flat-square)
-![Версия](https://img.shields.io/badge/версия-1.1-181B22?style=flat-square)
+![Версия](https://img.shields.io/badge/версия-2.0-181B22?style=flat-square)
 ![Offline](https://img.shields.io/badge/offline-да-56CCBA?style=flat-square)
 
 [**Скачать**](../../releases/latest) · [Модели](https://github.com/kondrdevv/Low-LLM) · [Telegram](https://t.me/lowllm)
