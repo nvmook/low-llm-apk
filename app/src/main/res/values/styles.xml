@@ -1,7 +1,7 @@
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">monospace</item>
         <item name="android:colorAccent">#FF69B4</item>
+        <item name="android:colorControlActivated">#FF69B4</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">#272934</item>
         <item name="android:navigationBarColor">#272934</item>
