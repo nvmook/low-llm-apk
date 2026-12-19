@@ -65,7 +65,7 @@ class Model(dir: File) {
         while (h > 1 && dim % h != 0) h--
         h
     }
-    val info = "${layers}×$dim, контекст $ctx"
+    val info = "${layers}×$dim · контекст $ctx"
 
     private fun floats(n: String): FloatArray {
         val x = t(n)
@@ -91,7 +91,6 @@ class Model(dir: File) {
         return FloatArray(x.size) { (x[it] - mean) * k * g[it] + b[it] }
     }
 
-    /** One token with KV cache; returns logits. */
     private fun step(id: Int, pos: Int, keys: Array<FloatArray>, vals: Array<FloatArray>): FloatArray {
         val x = FloatArray(dim)
         for (name in listOf("tok.weight" to id, "pos.weight" to pos)) {
@@ -136,14 +135,20 @@ class Model(dir: File) {
         for (i in a.indices) a[i] /= s
     }
 
-    fun generate(prompt: String, temp: Float, stop: () -> Boolean, out: (String) -> Unit) {
-        val maxNew = 120
-        val ids = bpe.encode("<вопрос>$prompt\n<ответ>").takeLast(ctx - maxNew).toMutableList()
+    fun generate(prompt: String, temp: Float, maxNew: Int = 120, stop: () -> Boolean, out: (String) -> Unit) {
+        val safeMaxNew = maxNew.coerceAtMost((ctx - 24).coerceAtLeast(16))
+        val keepPrompt = (ctx - safeMaxNew).coerceAtLeast(16)
+        val ids = bpe.encode("<вопрос>$prompt\n<ответ>").takeLast(keepPrompt).toMutableList()
+        if (ids.isEmpty()) return
         val keys = Array(layers) { FloatArray(ctx * dim) }
         val vals = Array(layers) { FloatArray(ctx * dim) }
         var logits = FloatArray(0)
-        for (i in ids.indices) { if (stop()) return; logits = step(ids[i], i, keys, vals) }
-        repeat(maxNew) {
+        for (i in ids.indices) {
+            if (stop()) return
+            logits = step(ids[i], i, keys, vals)
+        }
+        repeat(safeMaxNew) {
+            if (ids.size >= ctx) return
             for (i in ids.takeLast(64)) logits[i] -= 0.6f
             val top = logits.indices.sortedByDescending { logits[it] }.take(40)
             val p = FloatArray(top.size) { logits[top[it]] / temp }
