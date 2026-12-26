@@ -22,7 +22,8 @@ android {
         targetSdk = 34
         versionCode = versionCodeBase + buildNumber
         versionName = "$versionMajor.$versionMinor.$buildNumber"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += listOf("arm64-v8a") }
+        externalNativeBuild { cmake { arguments += "-DCMAKE_BUILD_TYPE=Release" } }
     }
 
     signingConfigs {
