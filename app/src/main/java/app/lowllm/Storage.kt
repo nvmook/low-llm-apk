@@ -54,7 +54,8 @@ data class RemoteRelease(
     val tag: String,
     val ptUrl: String,
     val bpeUrl: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val gguf: Boolean = false
 )
 
 class AppStore(context: Context) {
