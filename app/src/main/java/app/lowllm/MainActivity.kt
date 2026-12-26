@@ -35,6 +35,9 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 private const val API = "https://api.github.com/repos/kondrdevv/Low-LLM/releases?per_page=100"
+private const val HF = "https://huggingface.co"
+private const val HF_AUTHOR = "bykondr"
+private const val AUTO_DOWNLOAD_LIMIT = 500_000_000L
 
 class MainActivity : Activity() {
     private enum class Screen { CHAT, PROJECTS, SETTINGS }
@@ -48,7 +51,7 @@ class MainActivity : Activity() {
     private val sansBold: Typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
 
     private val modelsRoot by lazy { File(filesDir, "models") }
-    private var model: Model? = null
+    private var model: Llm? = null
     private var activeModelTag: String = ""
     private var remoteReleases: List<RemoteRelease> = emptyList()
 
@@ -146,11 +149,15 @@ class MainActivity : Activity() {
         currentFocus?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
     }
 
+    /** "v0.0.6" и "Low-LLM-0.1" -> строка, которая сортируется по номеру версии. */
+    private fun versionKey(tag: String): String =
+        Regex("\\d+").findAll(tag.replace(Regex("(?i)low-llm"), "")).joinToString(".") { it.value.padStart(4, '0') }
+
     private fun installedModels(): List<File> =
-        modelsRoot.listFiles()?.filter { File(it, "ok").exists() }?.sortedByDescending { it.name } ?: emptyList()
+        modelsRoot.listFiles()?.filter { File(it, "ok").exists() }?.sortedByDescending { versionKey(it.name) } ?: emptyList()
 
     private fun displayModelName(tag: String): String =
-        if (tag.isEmpty()) "Выбрать модель" else "low-llm ${tag.removePrefix("v")}"
+        if (tag.isEmpty()) "Выбрать модель" else "low-llm ${tag.removePrefix("v").replace(Regex("(?i)^low-llm[-_ ]?"), "")}"
 
     // =========================================================================
     // ПЕРЕКЛЮЧЕНИЕ ЭКРАНОВ
@@ -664,7 +671,7 @@ class MainActivity : Activity() {
         runGeneration(m, chat, userMsg.text, assistantMsg)
     }
 
-    private fun runGeneration(m: Model, chat: ChatSession, rawPrompt: String, target: ChatMessage) {
+    private fun runGeneration(m: Llm, chat: ChatSession, rawPrompt: String, target: ChatMessage) {
         busy = true
         stop = false
         refreshChatView()
@@ -732,7 +739,7 @@ class MainActivity : Activity() {
 
     private fun showQuickActionsMenu(anchor: View) {
         val entries = listOf(
-            MenuEntry("Синхронизировать релизы GitHub", Icons.refresh(Palette.PINK)) {
+            MenuEntry("Проверить новые модели", Icons.refresh(Palette.PINK)) {
                 syncReleases(autoDownloadFirst = false)
             },
             MenuEntry("Выбрать модель и режим", Icons.models(Palette.FG)) {
@@ -1036,7 +1043,7 @@ class MainActivity : Activity() {
             setTextColor(Palette.FG)
         })
         modelCard.addView(TextView(this).apply {
-            text = model?.info ?: "Скачай веса из релизов GitHub для работы без интернета."
+            text = model?.info ?: "Скачай веса модели для работы без интернета."
             typeface = sansRegular
             textSize = 14f
             setTextColor(Palette.DIM)
@@ -1058,7 +1065,7 @@ class MainActivity : Activity() {
             settingsRow(Icons.clock(Palette.FG), "Режим генерации (Effort)", "${store.effort.title} · ${store.effort.desc}") {
                 showEffortDialog()
             },
-            settingsRow(Icons.models(Palette.FG), "Проверить релизы GitHub", "Установлено моделей: ${installedModels().size}") {
+            settingsRow(Icons.models(Palette.FG), "Проверить новые модели", "Установлено моделей: ${installedModels().size}") {
                 syncReleases(autoDownloadFirst = false)
                 Toast.makeText(this, "Проверяю релизы…", Toast.LENGTH_SHORT).show()
             }
@@ -1445,7 +1452,7 @@ class MainActivity : Activity() {
 
         if (installed.isEmpty() && remoteReleases.isEmpty()) {
             modelsCard.addView(TextView(this).apply {
-                text = if (syncing) "Загружаю список релизов…" else "Модели не найдены. Нажми «Проверить релизы» ниже."
+                text = if (syncing) "Загружаю список релизов…" else "Модели не найдены. Нажми «Проверить новые модели» ниже."
                 typeface = sansRegular
                 textSize = 14f
                 setTextColor(Palette.DIM)
@@ -1474,7 +1481,7 @@ class MainActivity : Activity() {
                 modelsCard.addView(modelRow(
                     title = displayModelName(rel.tag),
                     badge = "Скачать",
-                    subtitle = "${mb}Загрузить с GitHub Releases",
+                    subtitle = "${mb}Загрузить с ${if (rel.gguf) "Hugging Face" else "GitHub"}",
                     selected = false,
                     onClick = {
                         closeModelSheet()
@@ -1537,7 +1544,7 @@ class MainActivity : Activity() {
         }
         syncCard.addView(moreIconWrap, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(14) })
         syncCard.addView(TextView(this).apply {
-            text = if (syncing) "Синхронизация…" else "Проверить релизы GitHub"
+            text = if (syncing) "Синхронизация…" else "Проверить новые модели"
             typeface = sansBold
             textSize = 15.5f
             setTextColor(Palette.FG)
@@ -1642,8 +1649,10 @@ class MainActivity : Activity() {
 
         thread {
             try {
-                val loaded = Model(dir)
+                val loaded = openModel(dir)
                 ui {
+                    val old = model
+                    if (old != null) thread { old.close() }
                     model = loaded
                     activeModelTag = dir.name
                     store.lastModelTag = dir.name
@@ -1668,7 +1677,7 @@ class MainActivity : Activity() {
         syncing = true
         stop = false
         if (autoDownloadFirst) {
-            statusBannerText = "Проверяю релизы GitHub…"
+            statusBannerText = "Проверяю новые модели…"
             statusBannerAction = "Стоп"
             updateBanner()
         }
@@ -1676,42 +1685,28 @@ class MainActivity : Activity() {
 
         thread {
             try {
-                val c = URL(API).openConnection() as HttpURLConnection
-                c.connectTimeout = 15000
-                c.readTimeout = 30000
-                val releasesJson = JSONArray(c.inputStream.bufferedReader().readText())
-                val parsed = mutableListOf<RemoteRelease>()
-                for (i in 0 until releasesJson.length()) {
-                    val r = releasesJson.getJSONObject(i)
-                    val tag = r.getString("tag_name")
-                    val assets = r.getJSONArray("assets")
-                    var ptUrl: String? = null
-                    var bpeUrl: String? = null
-                    var size = 0L
-                    for (j in 0 until assets.length()) {
-                        val a = assets.getJSONObject(j)
-                        val n = a.getString("name")
-                        if (n.endsWith(".pt") && ptUrl == null) {
-                            ptUrl = a.getString("browser_download_url")
-                            size += a.optLong("size", 0L)
-                        } else if (n == "bpe.json") {
-                            bpeUrl = a.getString("browser_download_url")
-                            size += a.optLong("size", 0L)
-                        }
-                    }
-                    if (ptUrl != null && bpeUrl != null) {
-                        parsed.add(RemoteRelease(tag, ptUrl, bpeUrl, size))
-                    }
-                }
+                val hub = runCatching { fetchHubModels() }
+                val git = runCatching { fetchGithubReleases() }
+                if (hub.isFailure && git.isFailure) throw hub.exceptionOrNull()!!
+                // если один источник недоступен, оставляем то, что знали о нём раньше
+                val parsed = (hub.getOrElse { remoteReleases.filter { it.gguf } } +
+                    git.getOrElse { remoteReleases.filter { !it.gguf } })
+                    .sortedByDescending { versionKey(it.tag) }
                 remoteReleases = parsed
                 ui { if (sheetOpen) refreshModelSheet() }
 
                 if (autoDownloadFirst && installedModels().isEmpty() && parsed.isNotEmpty() && !stop) {
-                    downloadReleaseSync(parsed.first())
+                    val newest = parsed.first()
+                    if (newest.sizeBytes <= AUTO_DOWNLOAD_LIMIT) downloadReleaseSync(newest)
+                    else ui {
+                        statusBannerText = "Есть ${displayModelName(newest.tag)}, ${newest.sizeBytes / 1_000_000} МБ"
+                        statusBannerAction = "Выбрать"
+                        updateBanner()
+                    }
                 } else {
                     ui {
                         if (autoDownloadFirst && parsed.isEmpty()) {
-                            statusBannerText = "Релизы с .pt + bpe.json не найдены"
+                            statusBannerText = "Модели не найдены"
                             statusBannerAction = "Повтор"
                         } else if (model != null) {
                             statusBannerText = null
@@ -1723,7 +1718,7 @@ class MainActivity : Activity() {
             } catch (e: Throwable) {
                 ui {
                     if (autoDownloadFirst || model == null) {
-                        statusBannerText = "Нет связи с GitHub: ${e.message}"
+                        statusBannerText = "Нет связи: ${e.message}"
                         statusBannerAction = "Повтор"
                         updateBanner()
                     }
@@ -1736,6 +1731,61 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun httpText(url: String): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15000
+        c.readTimeout = 30000
+        return c.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    /** Все репозитории автора с "Low-LLM" в имени, где есть .gguf и bpe.json. */
+    private fun fetchHubModels(): List<RemoteRelease> {
+        val list = JSONArray(httpText("$HF/api/models?author=$HF_AUTHOR&limit=100"))
+        return (0 until list.length()).mapNotNull { i ->
+            val id = list.getJSONObject(i).getString("id")
+            val name = id.substringAfter('/')
+            if (!name.contains("low-llm", ignoreCase = true)) return@mapNotNull null
+            // один сломанный репозиторий не должен прятать остальные
+            runCatching {
+                val tree = JSONArray(httpText("$HF/api/models/$id/tree/main"))
+                val files = (0 until tree.length()).map { tree.getJSONObject(it) }
+                    .associate { it.getString("path") to it.optLong("size", 0L) }
+                val gguf = files.keys.filter { it.endsWith(".gguf") }
+                    .minWithOrNull(compareBy<String> { !it.contains("sft", true) }.thenBy { files[it] })
+                val bpe = files["bpe.json"]
+                if (gguf == null || bpe == null) null
+                else RemoteRelease(name, "$HF/$id/resolve/main/$gguf", "$HF/$id/resolve/main/bpe.json",
+                    files.getValue(gguf) + bpe, gguf = true)
+            }.getOrNull()
+        }
+    }
+
+    private fun fetchGithubReleases(): List<RemoteRelease> {
+        val releasesJson = JSONArray(httpText(API))
+        val parsed = mutableListOf<RemoteRelease>()
+        for (i in 0 until releasesJson.length()) {
+            val r = releasesJson.getJSONObject(i)
+            val tag = r.getString("tag_name")
+            val assets = r.getJSONArray("assets")
+            var ptUrl: String? = null
+            var bpeUrl: String? = null
+            var size = 0L
+            for (j in 0 until assets.length()) {
+                val a = assets.getJSONObject(j)
+                val n = a.getString("name")
+                if (n.endsWith(".pt") && ptUrl == null) {
+                    ptUrl = a.getString("browser_download_url")
+                    size += a.optLong("size", 0L)
+                } else if (n == "bpe.json") {
+                    bpeUrl = a.getString("browser_download_url")
+                    size += a.optLong("size", 0L)
+                }
+            }
+            if (ptUrl != null && bpeUrl != null) parsed.add(RemoteRelease(tag, ptUrl, bpeUrl, size))
+        }
+        return parsed
     }
 
     private fun downloadSingleRelease(rel: RemoteRelease) {
@@ -1772,15 +1822,18 @@ class MainActivity : Activity() {
                 statusBannerAction = "Стоп"
                 updateBanner()
             }
-            downloadFile(rel.ptUrl, File(dir, "model.pt"), rel.tag)
+            val weights = File(dir, if (rel.gguf) "model.gguf" else "model.pt")
             downloadFile(rel.bpeUrl, File(dir, "bpe.json"), rel.tag)
-            ui {
-                statusBannerText = "Распаковываю ${rel.tag}…"
-                statusBannerAction = ""
-                updateBanner()
+            downloadFile(rel.ptUrl, weights, rel.tag)
+            if (!rel.gguf) {
+                ui {
+                    statusBannerText = "Распаковываю ${rel.tag}…"
+                    statusBannerAction = ""
+                    updateBanner()
+                }
+                Pt.unpack(weights, dir)
+                weights.delete()
             }
-            Pt.unpack(File(dir, "model.pt"), dir)
-            File(dir, "model.pt").delete()
             File(dir, "ok").createNewFile()
         }
         ui {
