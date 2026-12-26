@@ -51,7 +51,15 @@ class Bpe(file: File) {
     fun token(i: Int) = vocab.getOrElse(i) { "" }
 }
 
-class Model(dir: File) {
+interface Llm {
+    val info: String
+    fun generate(prompt: String, temp: Float, maxNew: Int = 120, stop: () -> Boolean, out: (String) -> Unit)
+    fun close() {}
+}
+
+fun openModel(dir: File): Llm = if (File(dir, "model.gguf").exists()) GgufModel(dir) else Model(dir)
+
+class Model(dir: File) : Llm {
     val bpe = Bpe(File(dir, "bpe.json"))
     private val loaded = Pt.load(dir)
     private val w = loaded.first
@@ -65,7 +73,7 @@ class Model(dir: File) {
         while (h > 1 && dim % h != 0) h--
         h
     }
-    val info = "${layers}×$dim · контекст $ctx"
+    override val info = "${layers}×$dim · контекст $ctx"
 
     private fun floats(n: String): FloatArray {
         val x = t(n)
@@ -135,7 +143,7 @@ class Model(dir: File) {
         for (i in a.indices) a[i] /= s
     }
 
-    fun generate(prompt: String, temp: Float, maxNew: Int = 120, stop: () -> Boolean, out: (String) -> Unit) {
+    override fun generate(prompt: String, temp: Float, maxNew: Int, stop: () -> Boolean, out: (String) -> Unit) {
         val safeMaxNew = maxNew.coerceAtMost((ctx - 24).coerceAtLeast(16))
         val keepPrompt = (ctx - safeMaxNew).coerceAtLeast(16)
         val ids = bpe.encode("<вопрос>$prompt\n<ответ>").takeLast(keepPrompt).toMutableList()
